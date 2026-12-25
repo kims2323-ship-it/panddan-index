@@ -7,6 +7,7 @@ import re
 import time
 from pathlib import Path
 from typing import Callable, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -60,18 +61,26 @@ def cnn_fng() -> pd.Series:
 
 
 def fng_mirror() -> pd.Series:
-    """CNN 직접 수집이 막힐 때: 제3자가 GitHub Actions 로 CNN 공식 값을 받아 공개하는 최신 1건(latest.json).
-    2026-10-25 기준 CNN 차트와 일치함을 확인했으나 외부 개인 저장소라 언제든 끊길 수 있다."""
-    j = _get("https://raw.githubusercontent.com/zzt372/cnn-fear-greed-monitor/HEAD/latest.json").json()
-    sc = j.get("score")
-    if not j.get("ok") or not isinstance(sc, (int, float)) or not 0 <= sc <= 100 or not j.get("timestamp"):
-        raise SourceError("공개 미러 값 검증 실패")
-    return pd.Series({pd.Timestamp(j["timestamp"][:10]): round(float(sc), 1)})
+    """whit3rabbit 공개 자료에서 CNN 발표 기간의 일별 값을 읽는다."""
+    r = _get("https://raw.githubusercontent.com/whit3rabbit/fear-greed-data/main/datasets/cnn_fear_greed.csv")
+    try:
+        df = pd.read_csv(io.StringIO(r.text))
+        dates = pd.to_datetime(df["Date"], errors="coerce")
+        values = pd.to_numeric(df["Fear Greed"], errors="coerce")
+        today = pd.Timestamp(dt.datetime.now(ZoneInfo("Asia/Seoul")).date())
+        valid = dates.notna() & values.between(0, 100) & (dates >= "2021-02-01") & (dates <= today)
+        s = pd.Series(values[valid].round(1).values, index=dates[valid]).sort_index()
+        s = s[~s.index.duplicated(keep="last")]
+        if s.empty or today - s.index[-1] > pd.Timedelta(days=7):
+            raise SourceError("외부 CNN 자료가 비었거나 7일 넘게 갱신되지 않음")
+        return s
+    except (KeyError, ValueError, pd.errors.ParserError) as e:
+        raise SourceError("외부 CNN 자료 형식 오류") from e
 
 
 def fng_live() -> pd.Series:
     errs = []
-    for fn in (cnn_fng, fng_mirror):
+    for fn in (fng_mirror, cnn_fng):
         try:
             return fn()
         except SourceError as e:
