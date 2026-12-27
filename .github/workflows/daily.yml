@@ -12,6 +12,8 @@ jobs:
       contents: write   # seed/fng_cnn.csv 누적 커밋용
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -24,12 +26,31 @@ jobs:
           path: data
           key: data-${{ github.run_id }}
           restore-keys: data-
-      - run: python main.py
+      - name: 오늘 발송 여부 확인 및 발송 예약
+        id: reserve
+        run: |
+          today=$(TZ=Asia/Seoul date +%F)
+          if [ -f .github/last-report-date ] && [ "$(cat .github/last-report-date)" = "$today" ]; then
+            echo "오늘은 이미 발송을 예약했습니다."
+            echo "send=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "$today" > .github/last-report-date
+          git add .github/last-report-date
+          git commit -m "chore: $today 금융지표 발송 예약"
+          git push origin HEAD:main
+          echo "send=true" >> "$GITHUB_OUTPUT"
+      - name: 텔레그램 발송
+        if: steps.reserve.outputs.send == 'true'
+        run: python main.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}
       - name: CNN 실측 누적분 커밋
+        if: steps.reserve.outputs.send == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
